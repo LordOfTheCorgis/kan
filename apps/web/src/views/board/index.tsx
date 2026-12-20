@@ -2,9 +2,9 @@ import type { DropResult } from "react-beautiful-dnd";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useRouter } from "next/router";
-import { env } from "next-runtime-env";
 import { t } from "@lingui/core/macro";
 import { keepPreviousData } from "@tanstack/react-query";
+import { env } from "next-runtime-env";
 import { useEffect, useState } from "react";
 import { DragDropContext, Draggable } from "react-beautiful-dnd";
 import { useForm } from "react-hook-form";
@@ -37,6 +37,7 @@ import { useWorkspace } from "~/providers/workspace";
 import { api } from "~/utils/api";
 import { formatToArray } from "~/utils/helpers";
 import { DeleteCardConfirmation } from "~/views/card/components/DeleteCardConfirmation";
+import { BoardCalendarView } from "./components/BoardCalendarView";
 import BoardDropdown from "./components/BoardDropdown";
 import Card from "./components/Card";
 import { CardContextDueDateModal } from "./components/CardContextDueDateModal";
@@ -48,7 +49,6 @@ import { CardContextMoveListModal } from "./components/CardContextMoveListModal"
 import { DeleteBoardConfirmation } from "./components/DeleteBoardConfirmation";
 import { DeleteListConfirmation } from "./components/DeleteListConfirmation";
 import Filters from "./components/Filters";
-import { BoardCalendarView } from "./components/BoardCalendarView";
 import List from "./components/List";
 import { NewCardForm } from "./components/NewCardForm";
 import { NewListForm } from "./components/NewListForm";
@@ -92,6 +92,24 @@ function getSortedCards<T extends SortableCard>(
     .map(({ card }) => card);
 }
 
+interface SearchableCard {
+  title: string;
+  description?: string | null;
+  labels?: { name: string }[];
+}
+
+// description is stored as html from the editor, strip the tags or "div" matches everything
+function cardMatchesSearch(card: SearchableCard, term: string) {
+  const haystack = [
+    card.title,
+    (card.description ?? "").replace(/<[^>]*>/g, " "),
+    ...(card.labels ?? []).map((label) => label.name),
+  ]
+    .join(" ")
+    .toLowerCase();
+  return haystack.includes(term);
+}
+
 export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
   const params = useParams() as { boardId: string | string[] } | null;
   const router = useRouter();
@@ -107,6 +125,10 @@ export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
     Record<PublicListId, ListSortMode>
   >({});
   const [isInitialLoading, setIsInitialLoading] = useState(true);
+  // client side only on purpose: the board query already carries the server filters
+  // and the optimistic drag updates key off it, adding a term there would split the cache
+  const [cardSearch, setCardSearch] = useState("");
+  const searchTerm = cardSearch.trim().toLowerCase();
 
   const [contextMenu, setContextMenu] = useState<{
     x: number;
@@ -661,6 +683,17 @@ export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
                   isLoading={!boardData}
                   isAdmin={workspace.role === "admin"}
                 />
+                <input
+                  type="search"
+                  value={cardSearch}
+                  onChange={(e) => setCardSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setCardSearch("");
+                  }}
+                  placeholder={t`Search cards`}
+                  aria-label={t`Search cards`}
+                  className="h-8 w-40 rounded-md border-0 bg-light-50 px-3 text-sm text-light-900 ring-1 ring-inset ring-light-600 placeholder:text-light-700 focus:ring-2 focus-visible:outline-none dark:bg-dark-100 dark:text-dark-1000 dark:ring-dark-700 dark:placeholder:text-dark-700 md:w-56"
+                />
                 {boardData && (
                   <Filters
                     labels={boardData.labels}
@@ -794,76 +827,83 @@ export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
                                   {getSortedCards(
                                     list.cards,
                                     getListSortMode(list.publicId),
-                                  ).map((card, index) => (
-                                    <Draggable
-                                      key={card.publicId}
-                                      draggableId={card.publicId}
-                                      index={index}
-                                      isDragDisabled={
-                                        !canEditCard ||
-                                        getListSortMode(list.publicId) ===
-                                          "due-date"
-                                      }
-                                    >
-                                      {(provided) => (
-                                        <Link
-                                          onClick={(e) => {
-                                            if (
+                                  )
+                                    .filter(
+                                      (card) =>
+                                        !searchTerm ||
+                                        cardMatchesSearch(card, searchTerm),
+                                    )
+                                    .map((card, index) => (
+                                      <Draggable
+                                        key={card.publicId}
+                                        draggableId={card.publicId}
+                                        index={index}
+                                        isDragDisabled={
+                                          !canEditCard ||
+                                          !!searchTerm ||
+                                          getListSortMode(list.publicId) ===
+                                            "due-date"
+                                        }
+                                      >
+                                        {(provided) => (
+                                          <Link
+                                            onClick={(e) => {
+                                              if (
+                                                card.publicId.startsWith(
+                                                  "PLACEHOLDER",
+                                                )
+                                              )
+                                                e.preventDefault();
+                                            }}
+                                            onContextMenu={(e) => {
+                                              if (
+                                                card.publicId.startsWith(
+                                                  "PLACEHOLDER",
+                                                ) ||
+                                                env("NEXT_PUBLIC_KAN_ENV") ===
+                                                  "cloud"
+                                              )
+                                                return;
+                                              e.preventDefault();
+                                              setContextMenu({
+                                                x: e.clientX,
+                                                y: e.clientY,
+                                                cardPublicId: card.publicId,
+                                              });
+                                            }}
+                                            key={card.publicId}
+                                            href={
+                                              isTemplate
+                                                ? `/templates/${boardId}/cards/${card.publicId}`
+                                                : `/cards/${card.publicId}`
+                                            }
+                                            className={`mb-2 flex !cursor-pointer flex-col ${
                                               card.publicId.startsWith(
                                                 "PLACEHOLDER",
                                               )
-                                            )
-                                              e.preventDefault();
-                                          }}
-                                          onContextMenu={(e) => {
-                                            if (
-                                              card.publicId.startsWith(
-                                                "PLACEHOLDER",
-                                              ) ||
-                                              env("NEXT_PUBLIC_KAN_ENV") ===
-                                                "cloud"
-                                            )
-                                              return;
-                                            e.preventDefault();
-                                            setContextMenu({
-                                              x: e.clientX,
-                                              y: e.clientY,
-                                              cardPublicId: card.publicId,
-                                            });
-                                          }}
-                                          key={card.publicId}
-                                          href={
-                                            isTemplate
-                                              ? `/templates/${boardId}/cards/${card.publicId}`
-                                              : `/cards/${card.publicId}`
-                                          }
-                                          className={`mb-2 flex !cursor-pointer flex-col ${
-                                            card.publicId.startsWith(
-                                              "PLACEHOLDER",
-                                            )
-                                              ? "pointer-events-none"
-                                              : ""
-                                          }`}
-                                          ref={provided.innerRef}
-                                          {...provided.draggableProps}
-                                          {...provided.dragHandleProps}
-                                        >
-                                          <Card
-                                            title={card.title}
-                                            labels={card.labels}
-                                            members={card.members}
-                                            checklists={card.checklists ?? []}
-                                            description={
-                                              card.description ?? null
-                                            }
-                                            comments={card.comments ?? []}
-                                            attachments={card.attachments}
-                                            dueDate={card.dueDate ?? null}
-                                          />
-                                        </Link>
-                                      )}
-                                    </Draggable>
-                                  ))}
+                                                ? "pointer-events-none"
+                                                : ""
+                                            }`}
+                                            ref={provided.innerRef}
+                                            {...provided.draggableProps}
+                                            {...provided.dragHandleProps}
+                                          >
+                                            <Card
+                                              title={card.title}
+                                              labels={card.labels}
+                                              members={card.members}
+                                              checklists={card.checklists ?? []}
+                                              description={
+                                                card.description ?? null
+                                              }
+                                              comments={card.comments ?? []}
+                                              attachments={card.attachments}
+                                              dueDate={card.dueDate ?? null}
+                                            />
+                                          </Link>
+                                        )}
+                                      </Draggable>
+                                    ))}
                                   {provided.placeholder}
                                 </div>
                               )}
