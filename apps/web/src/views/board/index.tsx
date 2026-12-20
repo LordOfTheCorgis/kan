@@ -433,11 +433,38 @@ export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
     }
 
     if (type === "CARD" && canEditCard) {
+      let index = destination.index;
+
+      // the drop index is relative to the filtered cards on screen, but the api wants
+      // the real position. drop before the visible card that is now below us, or right
+      // after the last visible one when we land at the bottom.
+      if (searchTerm) {
+        const destinationList = boardData?.lists.find(
+          (list) => list.publicId === destination.droppableId,
+        );
+        if (destinationList) {
+          const others = getSortedCards(
+            destinationList.cards,
+            getListSortMode(destinationList.publicId),
+          ).filter((card) => card.publicId !== draggableId);
+          const visible = others.filter((card) =>
+            cardMatchesSearch(card, searchTerm),
+          );
+          const below = visible[destination.index];
+          const lastVisible = visible[visible.length - 1];
+          index = below
+            ? others.indexOf(below)
+            : lastVisible
+              ? others.indexOf(lastVisible) + 1
+              : others.length;
+        }
+      }
+
       updateCardMutation.mutate({
         cardPublicId: draggableId,
 
         listPublicId: destination.droppableId,
-        index: destination.index,
+        index,
       });
     }
   };
@@ -840,7 +867,6 @@ export default function BoardPage({ isTemplate }: { isTemplate?: boolean }) {
                                         index={index}
                                         isDragDisabled={
                                           !canEditCard ||
-                                          !!searchTerm ||
                                           getListSortMode(list.publicId) ===
                                             "due-date"
                                         }
